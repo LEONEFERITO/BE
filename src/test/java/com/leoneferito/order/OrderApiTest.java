@@ -73,6 +73,16 @@ class OrderApiTest {
     static final List<TossCall> TOSS_CALLS = new CopyOnWriteArrayList<>();
     /** 결제 조회(GET) 에 돌려줄 답 — 웹훅 테스트가 "토스가 실제로 알고 있는 결제" 를 심는다. */
     static final java.util.Map<String, String> TOSS_PAYMENTS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * 가짜 토스가 돌려주는 승인 시각 — 지금. 예전엔 2026-10-01 로 박아 두어, 날짜가 지나 «최근 30일» 통계 테스트가
+     * 결제를 못 찾고 깨졌다(2026-12-07). 토스 형식 그대로 초까지(2026-12-07T09:20:00+09:00).
+     */
+    static String APPROVED_AT() {
+        return java.time.format.DateTimeFormatter.ISO_OFFSET_DATE_TIME
+                .format(java.time.OffsetDateTime.now(java.time.ZoneOffset.ofHours(9)).withNano(0));
+    }
+
     static final HttpServer TOSS;
 
     static {
@@ -110,10 +120,10 @@ class OrderApiTest {
                     Number amount = JsonPath.read(body, "$.amount");
                     json = """
                             {"paymentKey":"%s","orderId":"%s","status":"DONE","method":"카드",
-                             "totalAmount":%d,"balanceAmount":%d,"approvedAt":"2026-10-01T12:00:00+09:00",
+                             "totalAmount":%d,"balanceAmount":%d,"approvedAt":"%s",
                              "somethingNew":"무시돼야 한다"}
                             """.formatted(paymentKey, JsonPath.read(body, "$.orderId"),
-                            amount.longValue(), amount.longValue());
+                            amount.longValue(), amount.longValue(), APPROVED_AT());
                 }
             } else {
                 json = "{\"paymentKey\":\"x\",\"status\":\"CANCELED\",\"totalAmount\":0}";
@@ -1331,8 +1341,8 @@ class OrderApiTest {
         private void tossKnows(String paymentKey, String orderId, long amount) {
             TOSS_PAYMENTS.put(paymentKey, """
                     {"paymentKey":"%s","orderId":"%s","status":"DONE","method":"카드","totalAmount":%d,
-                     "balanceAmount":%d,"approvedAt":"2026-10-01T12:00:00+09:00"}
-                    """.formatted(paymentKey, orderId, amount, amount));
+                     "balanceAmount":%d,"approvedAt":"%s"}
+                    """.formatted(paymentKey, orderId, amount, amount, APPROVED_AT()));
         }
 
         @Test
@@ -1405,6 +1415,49 @@ class OrderApiTest {
             assertThat(JsonPath.<String>read(res, "$.products[0].sizes[1].size")).isEqualTo("100");
             assertThat(JsonPath.<Integer>read(res, "$.products[0].sizes[1].exchangedOut")).isEqualTo(1);
             assertThat(JsonPath.<Integer>read(res, "$.products[0].sizes[1].kept")).isZero();
+        }
+
+        @Test
+        @DisplayName("주문 · 매출: 빈 날까지 채운 날짜별 숫자. 취소는 결제 · 환불 양쪽에 남아 매출이 0 이고 주문 수에서 빠진다")
+        void salesStats() throws Exception {
+            Cookie admin = login(mockMvc, ADMIN, PASSWORD);
+            paidOrder();
+            String cancelled = paidOrder();
+            send(buyer, post("/api/orders/" + cancelled + "/cancel"), null).andExpect(status().isOk());
+            java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Seoul"));
+
+            String res = mockMvc.perform(get("/api/admin/stats/sales").param("from", today.minusDays(6).toString())
+                            .param("to", today.toString()).cookie(admin))
+                    .andExpect(status().isOk())
+                    .andReturn().getResponse().getContentAsString();
+            assertThat(JsonPath.<Integer>read(res, "$.daily.length()")).isEqualTo(7);
+            assertThat(JsonPath.<String>read(res, "$.daily[6].date")).isEqualTo(today.toString());
+            assertThat(JsonPath.<Integer>read(res, "$.daily[0].orders")).isZero();
+            assertThat(JsonPath.<Integer>read(res, "$.totals.orders")).isEqualTo(1);
+            assertThat(JsonPath.<Integer>read(res, "$.totals.cancelled")).isEqualTo(1);
+            long sales = ((Number) JsonPath.read(res, "$.totals.salesKrw")).longValue();
+            assertThat(sales).isPositive();
+            assertThat(((Number) JsonPath.read(res, "$.totals.paidKrw")).longValue()).isEqualTo(sales * 2);
+            assertThat(((Number) JsonPath.read(res, "$.totals.refundedKrw")).longValue()).isEqualTo(sales);
+            assertThat(((Number) JsonPath.read(res, "$.daily[6].salesKrw")).longValue()).isEqualTo(sales);
+            assertThat(JsonPath.<String>read(res, "$.products[0].productName")).isEqualTo("브라운 셔츠");
+            assertThat(JsonPath.<Integer>read(res, "$.products[0].quantity")).isEqualTo(1);
+            assertThat(JsonPath.<List<String>>read(res, "$.statuses[*].key")).containsExactly("PAID", "CANCELLED");
+            assertThat(JsonPath.<Integer>read(res, "$.methods.length()")).isEqualTo(1);
+
+            // 대시보드도 취소된 주문은 «건» 에서 뺀다
+            String dash = mockMvc.perform(get("/api/admin/dashboard").cookie(admin))
+                    .andReturn().getResponse().getContentAsString();
+            assertThat(JsonPath.<Integer>read(dash, "$.today.orders")).isEqualTo(1);
+
+            mockMvc.perform(get("/api/admin/stats/sales").param("from", today.toString())
+                            .param("to", today.minusDays(1).toString()).cookie(admin))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_RANGE"));
+            mockMvc.perform(get("/api/admin/stats/sales").param("from", today.minusDays(366).toString())
+                            .param("to", today.toString()).cookie(admin))
+                    .andExpect(status().isBadRequest());
+            mockMvc.perform(get("/api/admin/stats/sales").cookie(buyer)).andExpect(status().isForbidden());
         }
 
         @Test

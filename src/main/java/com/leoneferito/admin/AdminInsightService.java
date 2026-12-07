@@ -24,7 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AdminInsightService {
 
-    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+    static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     static final int DAYS = 14;
 
     private final JdbcTemplate jdbc;
@@ -35,6 +35,7 @@ public class AdminInsightService {
 
     // ── 대시보드 ───────────────────────────────────────────────
 
+    /** orders = 그날 결제된 주문 수(취소된 주문은 빼고 — 매출이 0 인 주문을 «1건» 으로 세지 않는다), salesKrw = 결제 − 환불 */
     public record Day(LocalDate date, int orders, long salesKrw) {
     }
 
@@ -74,7 +75,7 @@ public class AdminInsightService {
         LocalDate from = today.minusDays(DAYS - 1);
         Map<LocalDate, Day> byDate = new HashMap<>();
         jdbc.query("""
-                SELECT (paid_at AT TIME ZONE 'Asia/Seoul')::date AS d, count(*),
+                SELECT (paid_at AT TIME ZONE 'Asia/Seoul')::date AS d, count(*) FILTER (WHERE status <> 'CANCELLED'),
                        coalesce(sum(total_amount_krw - refunded_amount_krw), 0)
                 FROM orders
                 WHERE paid_at IS NOT NULL AND paid_at >= ?
@@ -105,6 +106,108 @@ public class AdminInsightService {
         });
 
         return new Dashboard(todo, days.getLast(), days, recent, products[0], products[1]);
+    }
+
+    // ── 주문 · 매출 (기간) ──────────────────────────────────────
+
+    /** 한 번에 볼 수 있는 기간 — 접속 통계와 같다 */
+    static final int SALES_MAX_DAYS = 366;
+
+    /**
+     * 하루. orders = 결제된 주문 수(취소 제외) · paidKrw = 결제 금액(취소된 주문 포함) · refundedKrw = 환불(취소 · 반품) ·
+     * salesKrw = paidKrw − refundedKrw. 환불은 그 주문을 결제한 날에서 뺀다 — 대시보드의 매출과 같은 셈이다.
+     */
+    public record SalesDay(LocalDate date, int orders, long paidKrw, long refundedKrw, long salesKrw) {
+    }
+
+    /** 기간 합계. cancelled = 결제 뒤 취소된 주문 수(orders 에는 없다) */
+    public record SalesTotals(int orders, int cancelled, long paidKrw, long refundedKrw, long salesKrw) {
+    }
+
+    /** 상품별 — 취소된 주문은 빼고, 교환 · 반품 전 판매 수량 · 금액(배송비 제외) */
+    public record SalesProduct(UUID productId, String productName, int quantity, long amountKrw) {
+    }
+
+    /** 묶음 하나 — 지금 상태(PAID · IN_PRODUCTION · SHIPPED · DELIVERED · CANCELLED) 또는 결제 수단(카드 · 네이버페이 …) */
+    public record SalesGroup(String key, int orders, long salesKrw) {
+    }
+
+    /**
+     * 관리자 «통계 › 주문 · 매출» (2026-12-07 고객 "기간을 정해 일별 매출액 · 총 매출액을 그래프와 값으로 한눈에").
+     * daily 는 빈 날도 0 으로 채운다. products 는 판매 금액 많은 순 10개.
+     */
+    public record SalesStats(LocalDate from, LocalDate to, SalesTotals totals, List<SalesDay> daily,
+                             List<SalesProduct> products, List<SalesGroup> statuses, List<SalesGroup> methods) {
+    }
+
+    /** from · to — 서울 날짜, 둘 다 포함. 결제 시각 기준. 거꾸로 되었거나 366일을 넘으면 IllegalArgumentException */
+    @Transactional(readOnly = true)
+    public SalesStats salesStats(LocalDate from, LocalDate to) {
+        if (to.isBefore(from) || from.plusDays(SALES_MAX_DAYS - 1L).isBefore(to)) {
+            throw new IllegalArgumentException("기간은 1 ~ " + SALES_MAX_DAYS + "일로 골라 주세요.");
+        }
+        Timestamp start = Timestamp.from(from.atStartOfDay(SEOUL).toInstant());
+        Timestamp end = Timestamp.from(to.plusDays(1).atStartOfDay(SEOUL).toInstant());
+
+        Map<LocalDate, SalesDay> byDate = new HashMap<>();
+        jdbc.query("""
+                SELECT (paid_at AT TIME ZONE 'Asia/Seoul')::date AS d, count(*) FILTER (WHERE status <> 'CANCELLED'),
+                       coalesce(sum(total_amount_krw), 0), coalesce(sum(refunded_amount_krw), 0)
+                FROM orders
+                WHERE paid_at >= ? AND paid_at < ?
+                GROUP BY d
+                """, rs -> {
+            LocalDate d = rs.getDate(1).toLocalDate();
+            long paid = rs.getLong(3);
+            long refunded = rs.getLong(4);
+            byDate.put(d, new SalesDay(d, rs.getInt(2), paid, refunded, paid - refunded));
+        }, start, end);
+        List<SalesDay> daily = new ArrayList<>();
+        for (LocalDate d = from; !d.isAfter(to); d = d.plusDays(1)) {
+            daily.add(byDate.getOrDefault(d, new SalesDay(d, 0, 0, 0, 0)));
+        }
+
+        // 지금 상태 — 진행 순서대로, 없는 상태는 뺀다
+        Map<String, SalesGroup> byStatus = new LinkedHashMap<>();
+        for (String s : List.of("PAID", "IN_PRODUCTION", "SHIPPED", "DELIVERED", "CANCELLED")) {
+            byStatus.put(s, new SalesGroup(s, 0, 0));
+        }
+        jdbc.query("""
+                SELECT status, count(*), coalesce(sum(total_amount_krw - refunded_amount_krw), 0)
+                FROM orders
+                WHERE paid_at >= ? AND paid_at < ?
+                GROUP BY status
+                """, rs -> {
+            byStatus.put(rs.getString(1), new SalesGroup(rs.getString(1), rs.getInt(2), rs.getLong(3)));
+        }, start, end);
+        List<SalesGroup> statuses = byStatus.values().stream().filter(g -> g.orders() > 0).toList();
+
+        // 결제 수단 — 결제 대행사가 준 이름(NicePayClient.methodLabel). 취소된 주문은 뺀다
+        List<SalesGroup> methods = jdbc.query("""
+                SELECT coalesce(payment_method, '기타'), count(*), coalesce(sum(total_amount_krw - refunded_amount_krw), 0)
+                FROM orders
+                WHERE paid_at >= ? AND paid_at < ? AND status <> 'CANCELLED'
+                GROUP BY 1
+                ORDER BY 2 DESC, 1
+                """, (rs, i) -> new SalesGroup(rs.getString(1), rs.getInt(2), rs.getLong(3)), start, end);
+
+        List<SalesProduct> products = jdbc.query("""
+                SELECT oi.product_id, coalesce(max(p.name), max(oi.product_name)), sum(oi.quantity), sum(oi.line_amount_krw)
+                FROM order_item oi
+                JOIN orders o ON o.id = oi.order_id
+                LEFT JOIN product p ON p.id = oi.product_id
+                WHERE o.paid_at >= ? AND o.paid_at < ? AND o.status <> 'CANCELLED'
+                GROUP BY oi.product_id
+                ORDER BY 4 DESC, 2
+                LIMIT 10
+                """, (rs, i) -> new SalesProduct(rs.getObject(1, UUID.class), rs.getString(2), rs.getInt(3),
+                rs.getLong(4)), start, end);
+
+        long paid = daily.stream().mapToLong(SalesDay::paidKrw).sum();
+        long refunded = daily.stream().mapToLong(SalesDay::refundedKrw).sum();
+        SalesTotals totals = new SalesTotals(daily.stream().mapToInt(SalesDay::orders).sum(),
+                byStatus.get("CANCELLED").orders(), paid, refunded, paid - refunded);
+        return new SalesStats(from, to, totals, daily, products, statuses, methods);
     }
 
     // ── 사이즈별 판매 ──────────────────────────────────────────
