@@ -1,0 +1,180 @@
+package com.leoneferito.themanly;
+
+import static com.leoneferito.member.MemberTestSupport.csrf;
+import static com.leoneferito.member.MemberTestSupport.login;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.jayway.jsonpath.JsonPath;
+import com.leoneferito.TestMailConfiguration;
+import com.leoneferito.TestcontainersConfiguration;
+import com.leoneferito.auth.AuthService;
+import com.leoneferito.member.AdminMemberService;
+import com.leoneferito.member.MemberRole;
+import com.leoneferito.member.MemberTestSupport;
+import jakarta.servlet.http.Cookie;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+
+/** 더맨리 렌탈 · FAQ (V55) — 손님은 로그인 없이 다른 도메인에서 읽고, 관리자는 판(version)과 함께 통째로 저장한다. */
+@SpringBootTest
+@AutoConfigureMockMvc
+@Import({TestcontainersConfiguration.class, TestMailConfiguration.class})
+class ThemanlyContentApiTest {
+
+    private static final String PASSWORD = "long enough secret 9";
+    private static final String THEMANLY = "https://fe-themanly.vercel.app";
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private AuthService authService;
+
+    @Autowired
+    private AdminMemberService adminMembers;
+
+    private Cookie admin;
+    private Cookie buyer;
+    /** 처음 값(V55) — 다른 테스트가 보게 끝나면 되돌린다 */
+    private List<Map<String, Object>> seed;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        MemberTestSupport.cleanDatabase(jdbc);
+        seed = jdbc.queryForList("SELECT key, body::text AS body, version FROM themanly_content");
+        authService.signup("ops@example.com", PASSWORD, "운영자", null);
+        adminMembers.createOrPromoteByCommand("ops@example.com", "운영자", MemberRole.ADMIN);
+        authService.signup("buyer@example.com", PASSWORD, "손님", null);
+        admin = login(mockMvc, "ops@example.com", PASSWORD);
+        buyer = login(mockMvc, "buyer@example.com", PASSWORD);
+    }
+
+    @AfterEach
+    void cleanUp() {
+        for (Map<String, Object> row : seed) {
+            jdbc.update("UPDATE themanly_content SET body = ?::jsonb, version = ? WHERE key = ?",
+                    row.get("body"), row.get("version"), row.get("key"));
+        }
+        MemberTestSupport.cleanDatabase(jdbc);
+    }
+
+    private ResultActions save(Cookie who, String path, String body) throws Exception {
+        return mockMvc.perform(csrf(mockMvc, put(path), who).contentType(MediaType.APPLICATION_JSON).content(body));
+    }
+
+    private int version(String path) throws Exception {
+        return JsonPath.read(mockMvc.perform(get(path)).andReturn().getResponse().getContentAsString(), "$.version");
+    }
+
+    @Test
+    @DisplayName("처음 값 — 수트 여덟 칸 · 질문 여덟 개. 더맨리 도메인에서 로그인 없이 읽힌다")
+    void publicRead() throws Exception {
+        mockMvc.perform(get("/api/themanly/rental").header("Origin", THEMANLY))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "*"))
+                .andExpect(jsonPath("$.items.length()").value(8))
+                .andExpect(jsonPath("$.items[0].name").doesNotExist())
+                .andExpect(jsonPath("$.items[0].blocks.length()").value(0));
+        mockMvc.perform(get("/api/themanly/faq").header("Origin", THEMANLY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.groups.length()").value(2))
+                .andExpect(jsonPath("$.groups[0].title").value("예약 및 방문 안내"))
+                .andExpect(jsonPath("$.groups[1].items.length()").value(4));
+
+        // 브라우저 사전 요청도 통과한다
+        mockMvc.perform(options("/api/themanly/faq").header("Origin", THEMANLY)
+                        .header("Access-Control-Request-Method", "GET"))
+                .andExpect(status().isOk());
+        // 다른 API 는 여전히 허용 출처만 — 더맨리 문서만 열었다
+        mockMvc.perform(get("/api/faqs").header("Origin", THEMANLY)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("렌탈 저장 — 빈 이름 · 사진은 null, 판이 하나 오른다. 옛 판 · 거꾸로 된 기간 · 없는 사이즈는 거절")
+    void saveRental() throws Exception {
+        int v = version("/api/themanly/rental");
+        String body = """
+                {"version":%d,"items":[
+                  {"name":" 네이비 수트 ","image":"https://api.leoneferito.kr/media/2026-12-11/a.webp",
+                   "blocks":[{"piece":"TOP","size":"L","from":"2026-12-20","to":"2026-12-23"}]},
+                  {"name":"  ","image":"","blocks":[]}
+                ]}""";
+
+        save(admin, "/api/admin/themanly/rental", body.formatted(v))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(v + 1))
+                .andExpect(jsonPath("$.items.length()").value(2));
+        mockMvc.perform(get("/api/themanly/rental"))
+                .andExpect(jsonPath("$.items[0].name").value("네이비 수트"))
+                .andExpect(jsonPath("$.items[0].blocks[0].size").value("L"))
+                .andExpect(jsonPath("$.items[0].blocks[0].from").value("2026-12-20"))
+                .andExpect(jsonPath("$.items[1].name").doesNotExist())
+                .andExpect(jsonPath("$.items[1].image").doesNotExist());
+
+        // 그 사이 다른 관리자가 저장했다 — 옛 판으로 덮지 않는다
+        save(admin, "/api/admin/themanly/rental", body.formatted(v))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("STALE_VERSION"));
+
+        save(admin, "/api/admin/themanly/rental", """
+                {"version":%d,"items":[{"name":"x","image":null,
+                  "blocks":[{"piece":"TOP","size":"L","from":"2026-12-23","to":"2026-12-20"}]}]}""".formatted(v + 1))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_INPUT"));
+        save(admin, "/api/admin/themanly/rental", """
+                {"version":%d,"items":[{"name":"x","image":null,
+                  "blocks":[{"piece":"TOP","size":"XXL","from":"2026-12-20","to":"2026-12-23"}]}]}""".formatted(v + 1))
+                .andExpect(status().isBadRequest());
+        save(admin, "/api/admin/themanly/rental", """
+                {"version":%d,"items":[{"name":"x","image":"javascript:alert(1)","blocks":[]}]}""".formatted(v + 1))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/themanly/rental")).andExpect(jsonPath("$.version").value(v + 1));
+    }
+
+    @Test
+    @DisplayName("FAQ 저장 — 앞뒤 공백을 지우고, 빈 질문은 거절. 손님 · 비로그인은 저장 못 한다")
+    void saveFaq() throws Exception {
+        int v = version("/api/themanly/faq");
+        String body = """
+                {"version":%d,"groups":[{"title":" 렌탈 ","items":[{"q":" 며칠 빌리나요? ","a":"3일입니다."}]}]}""";
+
+        save(buyer, "/api/admin/themanly/faq", body.formatted(v)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/themanly/faq").cookie(buyer)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/admin/themanly/faq").cookie(admin))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(v));
+        mockMvc.perform(csrf(mockMvc, put("/api/admin/themanly/faq"))
+                        .contentType(MediaType.APPLICATION_JSON).content(body.formatted(v)))
+                .andExpect(status().isUnauthorized());
+
+        save(admin, "/api/admin/themanly/faq", body.formatted(v)).andExpect(status().isOk());
+        mockMvc.perform(get("/api/themanly/faq"))
+                .andExpect(jsonPath("$.groups.length()").value(1))
+                .andExpect(jsonPath("$.groups[0].title").value("렌탈"))
+                .andExpect(jsonPath("$.groups[0].items[0].q").value("며칠 빌리나요?"));
+
+        save(admin, "/api/admin/themanly/faq", """
+                {"version":%d,"groups":[{"title":"렌탈","items":[{"q":"","a":"답"}]}]}""".formatted(v + 1))
+                .andExpect(status().isBadRequest());
+    }
+}

@@ -171,6 +171,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/products", "/api/products/**").permitAll()
                         // 공지 · FAQ — 손님이 로그인 없이 읽는다 (공개된 것만 나간다)
                         .requestMatchers(HttpMethod.GET, "/api/notices", "/api/notices/*", "/api/faqs").permitAll()
+                        // 더맨리 렌탈 · FAQ (V55) — 더맨리 손님 화면이 로그인 없이 읽는다
+                        .requestMatchers(HttpMethod.GET, "/api/themanly/rental", "/api/themanly/faq").permitAll()
                         // 메인 WHY 구간 — 손님 화면을 빌드할 때 받는다
                         .requestMatchers(HttpMethod.GET, "/api/why").permitAll()
                         // 사이트 사진 칸(매장 사진 등) — 같은 이유로 빌드 때 받는다
@@ -256,7 +258,19 @@ public class SecurityConfig {
         config.setAllowCredentials(true);
         config.setMaxAge(3600L);
 
+        /*
+         * 더맨리 렌탈 · FAQ (V55) 는 다른 사이트(더맨리)의 화면이 읽는 공개 문서다. 쿠키 없이 GET 만 — 출처를 가리지 않는다.
+         * 지킬 것이 없고(누구나 볼 수 있는 내용), 더맨리 도메인이 정해지거나 바뀔 때마다 이 서버를 다시 배포하지 않아도 된다.
+         * 먼저 등록한 패턴이 이긴다 — /api/** 보다 앞에 둔다.
+         */
+        CorsConfiguration themanly = new CorsConfiguration();
+        themanly.addAllowedOrigin("*");
+        themanly.setAllowedMethods(List.of("GET"));
+        themanly.setAllowCredentials(false);
+        themanly.setMaxAge(3600L);
+
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        source.registerCorsConfiguration("/api/themanly/**", themanly);
         source.registerCorsConfiguration("/api/**", config);
         /*
          * 결제사가 손님 브라우저나 서버에서 보내는 주소는 CORS 검사에서 뺀다 (2026-10-15 운영 결제 실패).
