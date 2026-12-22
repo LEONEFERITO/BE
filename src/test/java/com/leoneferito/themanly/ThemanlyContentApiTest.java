@@ -17,6 +17,7 @@ import com.leoneferito.member.AdminMemberService;
 import com.leoneferito.member.MemberRole;
 import com.leoneferito.member.MemberTestSupport;
 import jakarta.servlet.http.Cookie;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
@@ -32,7 +33,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
-/** 더맨리 렌탈 · FAQ (V55) — 손님은 로그인 없이 다른 도메인에서 읽고, 관리자는 판(version)과 함께 통째로 저장한다. */
+/** 더맨리 렌탈 · FAQ (V55) · 매장 정보 · 렌탈 안내 (V56) — 손님은 로그인 없이 다른 도메인에서 읽고, 관리자는 판(version)과 함께 통째로 저장한다. */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import({TestcontainersConfiguration.class, TestMailConfiguration.class})
@@ -176,5 +177,65 @@ class ThemanlyContentApiTest {
         save(admin, "/api/admin/themanly/faq", """
                 {"version":%d,"groups":[{"title":"렌탈","items":[{"q":"","a":"답"}]}]}""".formatted(v + 1))
                 .andExpect(status().isBadRequest());
+    }
+
+    /** 지금 저장된 매장 정보에서 한 칸만 바꾼 저장 요청 */
+    private String shopWith(int version, String key, String value) throws Exception {
+        String res = mockMvc.perform(get("/api/themanly/shop")).andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        Map<String, Object> shop = JsonPath.read(res, "$.shop");
+        shop.put(key, value);
+        return JsonPath.parse(Map.of("version", version, "shop", shop)).jsonString();
+    }
+
+    @Test
+    @DisplayName("매장 정보 — 처음 값이 나가고, 고치면 앞뒤 공백 없이 저장된다. 법정 표기를 비우거나 https 아닌 주소는 거절")
+    void shop() throws Exception {
+        mockMvc.perform(get("/api/themanly/shop").header("Origin", THEMANLY))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "*"))
+                .andExpect(jsonPath("$.shop.companyName").value("스토익컴퍼니"))
+                .andExpect(jsonPath("$.shop.closedDays").value("목 · 금 휴무"));
+        int v = version("/api/themanly/shop");
+
+        save(buyer, "/api/admin/themanly/shop", shopWith(v, "closedDays", "월 휴무")).andExpect(status().isForbidden());
+        save(admin, "/api/admin/themanly/shop", shopWith(v, "closedDays", "  월 휴무 "))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.version").value(v + 1))
+                .andExpect(jsonPath("$.shop.closedDays").value("월 휴무"));
+        save(admin, "/api/admin/themanly/shop", shopWith(v, "closedDays", "화 휴무"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("STALE_VERSION"));
+
+        for (String[] bad : new String[][] {{"companyName", "  "}, {"registrationNumber", "88115-02245"}, {"email", "sport"},
+                {"mapUrl", "javascript:alert(1)"}, {"kakaoChatUrl", "http://pf.kakao.com/x"}}) {
+            save(admin, "/api/admin/themanly/shop", shopWith(v + 1, bad[0], bad[1])).andExpect(status().isBadRequest());
+        }
+        // 브레이크 타임은 없앨 수 있다
+        save(admin, "/api/admin/themanly/shop", shopWith(v + 1, "breakTime", " "))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.shop.breakTime").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("렌탈 안내 — 처음 값(문단 넷 · 단계 다섯)이 나가고, 고친 대로 저장된다. 빈 문단 · 이름 없는 단계는 거절")
+    void guide() throws Exception {
+        mockMvc.perform(get("/api/themanly/guide").header("Origin", THEMANLY))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.guide.notices.length()").value(4))
+                .andExpect(jsonPath("$.guide.steps.length()").value(5))
+                .andExpect(jsonPath("$.guide.steps[4].body").doesNotExist());
+        int v = version("/api/themanly/guide");
+        String body = """
+                {"version":%d,"guide":{"notices":[%s],"steps":[{"title":"%s","body":" "}],"bookingNote":""}}""";
+
+        save(buyer, "/api/admin/themanly/guide", body.formatted(v, "\"글\"", "수령")).andExpect(status().isForbidden());
+        save(admin, "/api/admin/themanly/guide", body.formatted(v, "\"  \"", "수령")).andExpect(status().isBadRequest());
+        save(admin, "/api/admin/themanly/guide", body.formatted(v, "\"글\"", " ")).andExpect(status().isBadRequest());
+        save(admin, "/api/admin/themanly/guide", body.formatted(v, "\" **2만원** 입니다. \"", "수령"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.guide.notices[0]").value("**2만원** 입니다."))
+                .andExpect(jsonPath("$.guide.steps[0].body").doesNotExist())
+                .andExpect(jsonPath("$.guide.bookingNote").doesNotExist());
+        mockMvc.perform(get("/api/admin/themanly/guide").cookie(admin)).andExpect(jsonPath("$.version").value(v + 1));
     }
 }

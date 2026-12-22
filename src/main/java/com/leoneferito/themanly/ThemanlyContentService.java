@@ -2,6 +2,7 @@ package com.leoneferito.themanly;
 
 import com.leoneferito.common.error.ResourceNotFoundException;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -19,10 +20,10 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 더맨리(같은 회사의 맞춤정장 사이트) 렌탈 수트 · 자주 묻는 질문 (V55).
+ * 더맨리(같은 회사의 맞춤정장 사이트) 렌탈 수트 · 자주 묻는 질문 (V55) · 매장 정보 · 렌탈 안내 (V56).
  *
- * <p>더맨리 서버는 아직 띄우지 않았다. 그래서 운영 중인 이 서버가 더맨리 손님 화면이 읽을 문서 두 개를 맡는다.
- * 한 문서 = 한 줄(JSON 배열). 관리자는 목록 전체를 고쳐서 통째로 저장하고, 손님 화면은 통째로 읽는다.
+ * <p>더맨리 서버는 아직 띄우지 않았다. 그래서 운영 중인 이 서버가 더맨리 손님 화면이 읽을 문서를 맡는다.
+ * 한 문서 = 한 줄(JSON). 관리자는 목록 전체를 고쳐서 통째로 저장하고, 손님 화면은 통째로 읽는다.
  *
  * <p>저장할 때 읽은 판(version)을 함께 받는다. 그 사이 다른 관리자가 저장했으면 거절한다 — 옛 화면으로 덮지 않는다.
  */
@@ -53,6 +54,79 @@ public class ThemanlyContentService {
     /** 질문 묶음 (예: 예약 및 방문 안내) */
     public record FaqGroup(@NotBlank @Size(max = 60) String title,
                            @NotNull @Size(max = 40) List<@Valid @NotNull FaqItem> items) {
+    }
+
+    /** 새 창으로 나가는 주소 — https 만 */
+    private static final String HTTPS = "https://\\S+";
+
+    /**
+     * 매장 · 사업자 정보. 앞의 아홉은 푸터 법정 표기(전자상거래법 제10조)라 비울 수 없다.
+     * 앞뒤 공백은 만들 때 지운다 — 그래서 공백만 적은 칸도 «비어 있음» 으로 걸린다. 브레이크 타임만 비울 수 있다.
+     */
+    public record ShopInfo(
+            @NotBlank @Size(max = 100) String companyName,
+            @NotBlank @Size(max = 50) String representative,
+            @NotNull @Pattern(regexp = "[0-9]{3}-[0-9]{2}-[0-9]{5}") String registrationNumber,
+            @NotBlank @Size(max = 50) String mailOrderNumber,
+            @NotBlank @Size(max = 200) String address,
+            @NotBlank @Size(max = 100) String phone,
+            @NotBlank @Email @Size(max = 254) String email,
+            @NotBlank @Size(max = 100) String privacyOfficer,
+            @NotBlank @Size(max = 100) String hosting,
+            @NotBlank @Size(max = 60) String openDays,
+            @NotBlank @Size(max = 60) String closedDays,
+            @NotBlank @Size(max = 60) String weekdayHours,
+            @NotBlank @Size(max = 60) String weekendHours,
+            @Size(max = 80) String breakTime,
+            @NotNull @Size(max = 500) @Pattern(regexp = HTTPS) String mapUrl,
+            @NotNull @Size(max = 500) @Pattern(regexp = HTTPS) String bookingConsultationUrl,
+            @NotNull @Size(max = 500) @Pattern(regexp = HTTPS) String bookingRentalUrl,
+            @NotNull @Size(max = 500) @Pattern(regexp = HTTPS) String kakaoChatUrl,
+            @NotNull @Size(max = 500) @Pattern(regexp = HTTPS) String kakaoFriendUrl) {
+        public ShopInfo {
+            companyName = blankToNull(companyName);
+            representative = blankToNull(representative);
+            registrationNumber = blankToNull(registrationNumber);
+            mailOrderNumber = blankToNull(mailOrderNumber);
+            address = blankToNull(address);
+            phone = blankToNull(phone);
+            email = blankToNull(email);
+            privacyOfficer = blankToNull(privacyOfficer);
+            hosting = blankToNull(hosting);
+            openDays = blankToNull(openDays);
+            closedDays = blankToNull(closedDays);
+            weekdayHours = blankToNull(weekdayHours);
+            weekendHours = blankToNull(weekendHours);
+            breakTime = blankToNull(breakTime);
+            mapUrl = blankToNull(mapUrl);
+            bookingConsultationUrl = blankToNull(bookingConsultationUrl);
+            bookingRentalUrl = blankToNull(bookingRentalUrl);
+            kakaoChatUrl = blankToNull(kakaoChatUrl);
+            kakaoFriendUrl = blankToNull(kakaoFriendUrl);
+        }
+    }
+
+    /** 렌탈 순서 한 단계. 설명은 없을 수 있다(착용 · 반납) */
+    public record GuideStep(@NotBlank @Size(max = 60) String title, @Size(max = 300) String body) {
+        public GuideStep {
+            title = blankToNull(title);
+            body = blankToNull(body);
+        }
+    }
+
+    /** 렌탈 안내 — 안내 글 문단 · 렌탈 순서 · 예약 버튼 위 한 줄(없을 수 있다) */
+    public record GuideInfo(@NotNull @Size(max = 12) List<@NotBlank @Size(max = 1000) String> notices,
+                            @NotNull @Size(max = 10) List<@Valid @NotNull GuideStep> steps,
+                            @Size(max = 200) String bookingNote) {
+        public GuideInfo {
+            bookingNote = blankToNull(bookingNote);
+        }
+    }
+
+    public record Shop(ShopInfo shop, int version, Instant updatedAt) {
+    }
+
+    public record Guide(GuideInfo guide, int version, Instant updatedAt) {
     }
 
     public record Rental(List<RentalItem> items, int version, Instant updatedAt) {
@@ -116,6 +190,31 @@ public class ThemanlyContentService {
                 .toList();
         write("FAQ", version, clean);
         return faq();
+    }
+
+    @Transactional(readOnly = true)
+    public Shop shop() {
+        Row row = read("SHOP");
+        return new Shop(json.readValue(row.body(), ShopInfo.class), row.version(), row.updatedAt());
+    }
+
+    @Transactional
+    public Shop saveShop(int version, ShopInfo shop) {
+        write("SHOP", version, shop);
+        return shop();
+    }
+
+    @Transactional(readOnly = true)
+    public Guide guide() {
+        Row row = read("GUIDE");
+        return new Guide(json.readValue(row.body(), GuideInfo.class), row.version(), row.updatedAt());
+    }
+
+    @Transactional
+    public Guide saveGuide(int version, GuideInfo guide) {
+        write("GUIDE", version, new GuideInfo(guide.notices().stream().map(String::trim).toList(), guide.steps(),
+                guide.bookingNote()));
+        return guide();
     }
 
     // ── 저장소 ────────────────────────────────────────────────
