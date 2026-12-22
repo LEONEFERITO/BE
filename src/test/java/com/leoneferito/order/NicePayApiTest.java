@@ -78,6 +78,9 @@ class NicePayApiTest {
     static final Map<String, String> PAYMENTS = new ConcurrentHashMap<>();
     /** 승인 응답의 orderId — 진짜 나이스페이처럼 결제창에서 인증한 주문번호를 돌려준다(tid → 주문번호) */
     static final Map<String, String> TID_ORDER = new ConcurrentHashMap<>();
+    /** 취소를 거절할 결과 코드(차례로 하나씩). 거절해도 취소 번호는 쓴 것이 된다 — 진짜 나이스페이처럼 */
+    static final java.util.Queue<String> CANCEL_REJECTS = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    static final java.util.Set<String> USED_CANCEL_IDS = ConcurrentHashMap.newKeySet();
     static final HttpServer NICE;
 
     static String sha256(String s) {
@@ -106,6 +109,10 @@ class NicePayApiTest {
                 json = PAYMENTS.getOrDefault(tid, "{\"resultCode\":\"2001\",\"resultMsg\":\"거래 없음\"}");
             } else if (path.endsWith("/netcancel")) {
                 json = "{\"resultCode\":\"0000\",\"resultMsg\":\"망취소 성공\"}";
+            } else if (path.endsWith("/cancel") && !USED_CANCEL_IDS.add(JsonPath.read(body, "$.orderId"))) {
+                json = "{\"resultCode\":\"U112\",\"resultMsg\":\"이미 사용된 OrderId 입니다.\"}";
+            } else if (path.endsWith("/cancel") && !CANCEL_REJECTS.isEmpty()) {
+                json = "{\"resultCode\":\"" + CANCEL_REJECTS.poll() + "\",\"resultMsg\":\"취소 실패\"}";
             } else if (path.endsWith("/cancel")) {
                 Number cancelAmt = body.contains("cancelAmt") ? JsonPath.read(body, "$.cancelAmt") : null;
                 json = """
@@ -171,6 +178,8 @@ class NicePayApiTest {
         cleanUp();
         CALLS.clear();
         PAYMENTS.clear();
+        CANCEL_REJECTS.clear();
+        USED_CANCEL_IDS.clear();
         authService.signup("buyer@example.com", PASSWORD, "김구매", "010-1111-2222");
         MediaAsset media = mediaAssets.save(new MediaAsset(UUID.randomUUID(), "shot.webp", ImageFormat.WEBP,
                 100_000L, 1200, 1600, "test/" + UUID.randomUUID() + ".webp"));
@@ -509,6 +518,108 @@ class NicePayApiTest {
         assertThat(cancel.body()).doesNotContain("cancelAmt");
         String ediDate = JsonPath.read(cancel.body(), "$.ediDate");
         assertThat((String) JsonPath.read(cancel.body(), "$.signData")).isEqualTo(sha256("tid_to_cancel" + ediDate + MERCHANT_SIGNING_VALUE));
+    }
+
+    /** 나이스페이가 알고 있는 이 거래의 남은 금액을 심는다 */
+    private static void gatewayBalance(String tid, Object[] o, long refunded) {
+        long amount = (long) o[1];
+        PAYMENTS.put(tid, """
+                {"resultCode":"0000","tid":"%s","orderId":"%s","status":"%s","amount":%d,"balanceAmt":%d,
+                 "payMethod":"card","paidAt":"2026-10-12T17:00:00.000+0900"}
+                """.formatted(tid, o[0], refunded == 0 ? "paid" : refunded == amount ? "cancelled" : "partialCancelled",
+                amount, amount - refunded));
+    }
+
+    /** 결제 → 배송 완료 → 반품 신청 → 회수 완료까지 만든 신청 번호 */
+    private UUID collectedReturn(Object[] o, String tid) throws Exception {
+        returned((String) o[0], tid, (long) o[1]).andExpect(status().isSeeOther());
+        jdbc.update("UPDATE orders SET status = 'DELIVERED', delivered_at = now() WHERE order_number = ?", o[0]);
+        UUID item = jdbc.queryForObject("SELECT i.id FROM order_item i JOIN orders o ON o.id = i.order_id WHERE o.order_number = ?",
+                UUID.class, o[0]);
+        mockMvc.perform(csrf(mockMvc, post("/api/orders/" + o[0] + "/returns"), buyer).contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"type":"RETURN","reason":"CHANGE_OF_MIND","items":[{"orderItemId":"%s","quantity":1}]}
+                                """.formatted(item)))
+                .andExpect(status().is2xxSuccessful());
+        UUID id = jdbc.queryForObject("SELECT r.id FROM return_request r JOIN orders o ON o.id = r.order_id WHERE o.order_number = ?",
+                UUID.class, o[0]);
+        jdbc.update("UPDATE return_request SET status = 'COLLECTED' WHERE id = ?", id);
+        CALLS.clear();
+        return id;
+    }
+
+    private String returnStatus(UUID id) {
+        return jdbc.queryForObject("SELECT status FROM return_request WHERE id = ?", String.class, id);
+    }
+
+    @Autowired
+    private AdminReturnService adminReturns;
+
+    @Test
+    @DisplayName("반품 환불 — 첫 시도를 나이스페이가 거절했어도 다시 누르면 새 취소 번호로 환불된다 (2026-12-22 «이미 사용된 OrderId»)")
+    void refundRetryAfterReject() throws Exception {
+        Object[] o = order();
+        UUID id = collectedReturn(o, "tid_retry");
+        gatewayBalance("tid_retry", o, 0);
+        CANCEL_REJECTS.add("2003");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> adminReturns.completeReturn(null, id, 284_000))
+                .hasMessage("취소 실패");
+        assertThat(returnStatus(id)).isEqualTo("COLLECTED");
+
+        adminReturns.completeReturn(null, id, 284_000);
+
+        assertThat(returnStatus(id)).isEqualTo("COMPLETED");
+        List<Call> cancels = CALLS.stream().filter(c -> c.path().endsWith("/cancel")).toList();
+        assertThat(cancels).hasSize(3); // 거절 · 이미 쓴 번호 · 새 번호
+        String fresh = JsonPath.read(cancels.getLast().body(), "$.orderId");
+        assertThat(fresh).startsWith("return-" + id + "-").hasSizeLessThanOrEqualTo(64);
+        assertThat(((Number) JsonPath.read(cancels.getLast().body(), "$.cancelAmt")).longValue()).isEqualTo(284_000);
+    }
+
+    @Test
+    @DisplayName("반품 환불 — 앞선 시도가 실제로는 환불됐으면 다시 보내지 않고 완료로 기록만 한다")
+    void refundAlreadyDone() throws Exception {
+        Object[] o = order();
+        UUID id = collectedReturn(o, "tid_done");
+        USED_CANCEL_IDS.add("return-" + id);
+        gatewayBalance("tid_done", o, 284_000);
+
+        adminReturns.completeReturn(null, id, 284_000);
+
+        assertThat(returnStatus(id)).isEqualTo("COMPLETED");
+        assertThat(calls("/cancel")).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT refunded_amount_krw FROM orders WHERE order_number = ?", Long.class, o[0]))
+                .isEqualTo(284_000);
+    }
+
+    @Test
+    @DisplayName("반품 환불 — 결제사 환불액이 다르거나 조회가 안 되면 새로 보내지 않고 멈춘다")
+    void refundStopsWhenUnsure() throws Exception {
+        Object[] o = order();
+        UUID id = collectedReturn(o, "tid_unsure");
+        USED_CANCEL_IDS.add("return-" + id);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> adminReturns.completeReturn(null, id, 284_000))
+                .hasMessageContaining("확인하지 못해");
+        gatewayBalance("tid_unsure", o, 100_000);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> adminReturns.completeReturn(null, id, 284_000))
+                .hasMessageContaining("이미 100,000원");
+
+        assertThat(calls("/cancel")).isEqualTo(2);
+        assertThat(returnStatus(id)).isEqualTo("COLLECTED");
+    }
+
+    @Test
+    @DisplayName("주문 취소 — 첫 전액 취소가 거절됐어도 다시 누르면 새 취소 번호로 취소된다")
+    void cancelRetryAfterReject() throws Exception {
+        Object[] o = order();
+        returned((String) o[0], "tid_cancel_retry", (long) o[1]).andExpect(status().isSeeOther());
+        gatewayBalance("tid_cancel_retry", o, 0);
+        CANCEL_REJECTS.add("2003");
+        mockMvc.perform(csrf(mockMvc, post("/api/orders/" + o[0] + "/cancel"), buyer)).andExpect(status().isConflict());
+        assertThat(orderStatus((String) o[0])).isEqualTo("PAID");
+        mockMvc.perform(csrf(mockMvc, post("/api/orders/" + o[0] + "/cancel"), buyer)).andExpect(status().isOk());
+        assertThat(orderStatus((String) o[0])).isEqualTo("CANCELLED");
     }
 
     @Test

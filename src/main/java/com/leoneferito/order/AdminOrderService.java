@@ -96,7 +96,8 @@ public class AdminOrderService {
             throw new ShopOrder.OrderStateException(
                     "발송 전 주문만 취소할 수 있습니다. 발송된 주문은 반품으로 처리해 주세요.");
         }
-        gateway.cancel(order.getPaymentKey(), order.getOrderNumber(), reason.trim(), "cancel-" + order.getOrderNumber(), null);
+        gateway.refund(order.getPaymentKey(), order.getOrderNumber(), reason.trim(), "cancel-" + order.getOrderNumber(), null,
+                order.getRefundedAmountKrw());
         order.cancel(actorId, reason.trim(), order.getTotalAmountKrw(), Instant.now());
         events.publishEvent(new OrderNotifier.Notice(OrderNotifier.Kind.CANCELLED_BY_ADMIN, orderNumber));
         // 발송 전 취소 — 재고를 세는 사이즈는 돌려놓는다 (V30)

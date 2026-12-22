@@ -367,7 +367,8 @@ public class OrderService {
                     "제작이 시작된 주문은 직접 취소할 수 없습니다. 고객센터로 문의해 주세요.");
         }
         String reason = "고객 요청 취소";
-        gateway.cancel(order.getPaymentKey(), order.getOrderNumber(), reason, "cancel-" + order.getOrderNumber(), null);
+        gateway.refund(order.getPaymentKey(), order.getOrderNumber(), reason, "cancel-" + order.getOrderNumber(), null,
+                order.getRefundedAmountKrw());
         order.cancel(null, reason, order.getTotalAmountKrw(), Instant.now());
         events.publishEvent(new OrderNotifier.Notice(OrderNotifier.Kind.CANCELLED_BY_CUSTOMER, orderNumber));
         if (restock(products, order)) {

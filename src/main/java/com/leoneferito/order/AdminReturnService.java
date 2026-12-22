@@ -102,7 +102,8 @@ public class AdminReturnService {
         }
         r.requireReturnCompletable(); // 토스를 부르기 전에 상태부터 본다
         if (refundAmount > 0) {
-            gateway.cancel(order.getPaymentKey(), order.getOrderNumber(), "반품 환불", "return-" + r.getId(), refundAmount);
+            gateway.refund(order.getPaymentKey(), order.getOrderNumber(), "반품 환불", "return-" + r.getId(), refundAmount,
+                    order.getRefundedAmountKrw());
         }
         r.completeReturn(actorId, refundAmount);
         log.info("반품 완료 returnId={} refund={} actorId={}", id, refundAmount, actorId);

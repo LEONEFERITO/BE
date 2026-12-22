@@ -57,6 +57,8 @@ public class NicePayClient implements PaymentGateway {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final String OK = "0000";
+    /** "이미 사용된 OrderId 입니다." — 거절된 취소의 번호도 다시 쓰면 이 코드가 온다 */
+    private static final String USED_ORDER_ID = "U112";
 
     private final RestClient http;
     private final String clientId;
@@ -172,7 +174,8 @@ public class NicePayClient implements PaymentGateway {
 
     /**
      * 취소. {@code requestId} 를 나이스페이의 취소 주문번호(orderId)로 보낸다 — 나이스페이는 취소마다 새 주문번호를 받고
-     * 같은 번호를 다시 받지 않는다. 그래서 같은 취소를 두 번 보내도 두 번 환불되지 않는다.
+     * 같은 번호를 다시 받지 않는다. 그래서 같은 취소를 두 번 보내도 두 번 환불되지 않는다. 앞선 취소가 <b>거절</b>됐어도
+     * 번호는 쓴 것이 된다 — 그때는 DUPLICATE_REQUEST 로 알리고, 다시 보낼지는 {@link PaymentGateway#refund} 가 정한다.
      */
     @Override
     public Payment cancel(String tid, String orderId, String reason, String requestId, Long amount) {
@@ -188,6 +191,8 @@ public class NicePayClient implements PaymentGateway {
         body.put("signData", sha256(tid + ediDate + secretKey));
         try {
             return toPayment(post("/v1/payments/" + tid + "/cancel", body));
+        } catch (PaymentException e) {
+            throw USED_ORDER_ID.equals(e.getCode()) ? new PaymentException(DUPLICATE_REQUEST, e.getMessage()) : e;
         } catch (ResourceAccessException e) {
             log.error("나이스 취소 응답 없음 requestId={}", requestId, e);
             throw new PaymentException("NETWORK", "결제사와 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.");
