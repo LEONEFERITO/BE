@@ -173,7 +173,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/notices", "/api/notices/*", "/api/faqs").permitAll()
                         // 더맨리 렌탈 · FAQ (V55) · 매장 정보 · 렌탈 안내 (V56) — 더맨리 손님 화면이 로그인 없이 읽는다
                         .requestMatchers(HttpMethod.GET, "/api/themanly/rental", "/api/themanly/faq",
-                                "/api/themanly/shop", "/api/themanly/guide").permitAll()
+                                "/api/themanly/shop", "/api/themanly/guide", "/api/themanly/home").permitAll()
                         // 메인 WHY 구간 — 손님 화면을 빌드할 때 받는다
                         .requestMatchers(HttpMethod.GET, "/api/why").permitAll()
                         // 사이트 사진 칸(매장 사진 등) — 같은 이유로 빌드 때 받는다

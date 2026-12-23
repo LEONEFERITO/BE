@@ -20,7 +20,8 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 더맨리(같은 회사의 맞춤정장 사이트) 렌탈 수트 · 자주 묻는 질문 (V55) · 매장 정보 · 렌탈 안내 (V56).
+ * 더맨리(같은 회사의 맞춤정장 사이트) 렌탈 수트 · 자주 묻는 질문 (V55) · 매장 정보 · 렌탈 안내 (V56)
+ * · 메인 사진과 영상 (V57).
  *
  * <p>더맨리 서버는 아직 띄우지 않았다. 그래서 운영 중인 이 서버가 더맨리 손님 화면이 읽을 문서를 맡는다.
  * 한 문서 = 한 줄(JSON). 관리자는 목록 전체를 고쳐서 통째로 저장하고, 손님 화면은 통째로 읽는다.
@@ -145,6 +146,35 @@ public class ThemanlyContentService {
         }
     }
 
+    /** 메인 영상 — 올린 파일(/media/…) · 유튜브 · 비메오 · mp4 나 webm 으로 끝나는 주소. 그 밖의 주소는 화면이 틀 수 없다 */
+    private static final String VIDEO = "(?i)/media/\\S+"
+            + "|https://(www\\.|m\\.|player\\.)?(youtube|youtube-nocookie|vimeo)\\.com/\\S+"
+            + "|https://youtu\\.be/\\S+"
+            + "|https://[^\\s?#]+\\.(mp4|webm)([?#]\\S*)?";
+
+    /**
+     * 메인 사진 · 영상. 모두 비울 수 있다 — 사진이 없으면 더맨리 화면이 원래 사진을 그린다.
+     * bodyArrows 는 체형 사진 위 빨간 화살표(기본 사진에 맞춘 것이라 끌 수 있다). 안 보내면 켠 것으로 본다.
+     */
+    public record HomeInfo(@Size(max = 500) @Pattern(regexp = VIDEO) String heroVideo,
+                           @Size(max = 500) @Pattern(regexp = IMAGE) String heroImage,
+                           @Size(max = 500) @Pattern(regexp = IMAGE) String bodiesImage,
+                           @Size(max = 500) @Pattern(regexp = IMAGE) String suitsImage,
+                           Boolean bodyArrows,
+                           @Size(max = 500) @Pattern(regexp = IMAGE) String shopImage) {
+        public HomeInfo {
+            heroVideo = blankToNull(heroVideo);
+            heroImage = blankToNull(heroImage);
+            bodiesImage = blankToNull(bodiesImage);
+            suitsImage = blankToNull(suitsImage);
+            bodyArrows = bodyArrows == null || bodyArrows;
+            shopImage = blankToNull(shopImage);
+        }
+    }
+
+    public record Home(HomeInfo home, int version, Instant updatedAt) {
+    }
+
     public record Shop(ShopInfo shop, int version, Instant updatedAt) {
     }
 
@@ -240,6 +270,18 @@ public class ThemanlyContentService {
         write("GUIDE", version, new GuideInfo(guide.notices().stream().map(String::trim).toList(), guide.steps(),
                 guide.bookingNote()));
         return guide();
+    }
+
+    @Transactional(readOnly = true)
+    public Home home() {
+        Row row = read("HOME");
+        return new Home(json.readValue(row.body(), HomeInfo.class), row.version(), row.updatedAt());
+    }
+
+    @Transactional
+    public Home saveHome(int version, HomeInfo home) {
+        write("HOME", version, home);
+        return home();
     }
 
     // ── 저장소 ────────────────────────────────────────────────

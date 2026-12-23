@@ -33,7 +33,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
-/** 더맨리 렌탈 · FAQ (V55) · 매장 정보 · 렌탈 안내 (V56) — 손님은 로그인 없이 다른 도메인에서 읽고, 관리자는 판(version)과 함께 통째로 저장한다. */
+/** 더맨리 렌탈 · FAQ (V55) · 매장 정보 · 렌탈 안내 (V56) · 메인 사진과 영상 (V57) — 손님은 로그인 없이 다른 도메인에서 읽고, 관리자는 판(version)과 함께 통째로 저장한다. */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import({TestcontainersConfiguration.class, TestMailConfiguration.class})
@@ -266,5 +266,43 @@ class ThemanlyContentApiTest {
                 .andExpect(jsonPath("$.guide.steps[0].body").doesNotExist())
                 .andExpect(jsonPath("$.guide.bookingNote").doesNotExist());
         mockMvc.perform(get("/api/admin/themanly/guide").cookie(admin)).andExpect(jsonPath("$.version").value(v + 1));
+    }
+
+    @Test
+    @DisplayName("메인 — 처음엔 모두 비어 있고, 올린 영상 · 유튜브 · 비메오 · mp4 주소만 저장된다. 비우면 null")
+    void home() throws Exception {
+        mockMvc.perform(get("/api/themanly/home").header("Origin", THEMANLY))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", "*"))
+                .andExpect(jsonPath("$.home.heroVideo").doesNotExist())
+                .andExpect(jsonPath("$.home.bodyArrows").value(true));
+        int v = version("/api/themanly/home");
+        String body = """
+                {"version":%d,"home":{"heroVideo":"%s","heroImage":"","bodiesImage":"%s","suitsImage":null,"bodyArrows":false,"shopImage":null}}""";
+        String photo = "https://api.leoneferito.kr/media/a.webp";
+
+        save(buyer, "/api/admin/themanly/home", body.formatted(v, "", photo)).andExpect(status().isForbidden());
+        for (String bad : new String[] {"javascript:alert(1)", "http://youtu.be/dQw4w9WgXcQ", "https://www.instagram.com/reel/abc/",
+                "https://evil.example/youtube.com/x", "https://example.com/page?file=a.mp4"}) {
+            save(admin, "/api/admin/themanly/home", body.formatted(v, bad, photo)).andExpect(status().isBadRequest());
+        }
+        save(admin, "/api/admin/themanly/home", body.formatted(v, "", "javascript:alert(1)")).andExpect(status().isBadRequest());
+
+        for (String good : new String[] {"/media/2026-12-23/a.mp4", "https://api.leoneferito.kr/media/2026-12-23/a.webm",
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://youtu.be/dQw4w9WgXcQ?si=x",
+                "https://player.vimeo.com/video/76979871", "https://cdn.example.com/a.MP4?token=1"}) {
+            save(admin, "/api/admin/themanly/home", body.formatted(v, " " + good + " ", photo))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.home.heroVideo").value(good))
+                    .andExpect(jsonPath("$.version").value(++v));
+        }
+        mockMvc.perform(get("/api/themanly/home"))
+                .andExpect(jsonPath("$.home.bodiesImage").value(photo))
+                .andExpect(jsonPath("$.home.heroImage").doesNotExist())
+                .andExpect(jsonPath("$.home.bodyArrows").value(false));
+        save(admin, "/api/admin/themanly/home", body.formatted(v - 1, "", photo)).andExpect(status().isConflict());
+        save(admin, "/api/admin/themanly/home", body.formatted(v, "", photo))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.home.heroVideo").doesNotExist());
     }
 }

@@ -3,6 +3,7 @@ package com.leoneferito.themanly;
 import com.leoneferito.common.error.ErrorResponse;
 import com.leoneferito.themanly.ThemanlyContentService.FaqGroup;
 import com.leoneferito.themanly.ThemanlyContentService.GuideInfo;
+import com.leoneferito.themanly.ThemanlyContentService.HomeInfo;
 import com.leoneferito.themanly.ThemanlyContentService.RentalItem;
 import com.leoneferito.themanly.ThemanlyContentService.ShopInfo;
 import jakarta.validation.Valid;
@@ -18,7 +19,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 더맨리 문서 넷 — rental(렌탈 수트) · faq(자주 묻는 질문) · shop(매장 · 사업자 정보) · guide(렌탈 안내).
+ * 더맨리 문서 다섯 — rental(렌탈 수트) · faq(자주 묻는 질문) · shop(매장 · 사업자 정보) · guide(렌탈 안내) · home(메인 사진과 영상).
  * 손님(더맨리 화면, 로그인 없이 · 다른 도메인에서): {@code GET /api/themanly/{문서}}.
  * 관리자: {@code GET · PUT /api/admin/themanly/{문서}} (ADMIN) — 읽은 판(version)과 함께 통째로.
  */
@@ -51,6 +52,11 @@ public class ThemanlyContentController {
         return content.guide();
     }
 
+    @GetMapping("/api/themanly/home")
+    public ThemanlyContentService.Home home() {
+        return content.home();
+    }
+
     /*
      * 관리자 화면용 읽기 — 내용은 위와 같다. 관리자 화면은 쿠키를 실어 보내는데, 공개 주소는 출처를 가리지 않는 대신
      * 쿠키를 받지 않아(CORS) 브라우저가 응답을 막는다. 그래서 관리자 주소(허용 출처 + 쿠키)로 한 번 더 연다.
@@ -73,6 +79,16 @@ public class ThemanlyContentController {
     @GetMapping("/api/admin/themanly/guide")
     public ThemanlyContentService.Guide adminGuide() {
         return content.guide();
+    }
+
+    @GetMapping("/api/admin/themanly/home")
+    public ThemanlyContentService.Home adminHome() {
+        return content.home();
+    }
+
+    @PutMapping("/api/admin/themanly/home")
+    public ThemanlyContentService.Home saveHome(@Valid @RequestBody HomeSave in) {
+        return content.saveHome(in.version(), in.home());
     }
 
     @PutMapping("/api/admin/themanly/shop")
@@ -110,6 +126,9 @@ public class ThemanlyContentController {
     }
 
     public record FaqSave(@NotNull Integer version, @NotNull @Size(max = 10) List<@Valid @NotNull FaqGroup> groups) {
+    }
+
+    public record HomeSave(@NotNull Integer version, @NotNull @Valid HomeInfo home) {
     }
 
     public record ShopSave(@NotNull Integer version, @NotNull @Valid ShopInfo shop) {
