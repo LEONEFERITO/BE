@@ -49,6 +49,17 @@ docker compose up -d           # PostgreSQL 18 + Mailpit(메일 받는 곳)
   전에는 Vercel 배포 훅이 이 일을 했다 — Vercel 은 오픈 전 미리보기로만 남는다.
 - 서버 폴더: `/opt/leoneferito/BE` · `/opt/leoneferito/FE` (빌더는 BE 옆의 `../FE` 를 읽는다).
 
+### 더맨리(THE MANLY) — 같은 서버의 두 번째 사이트
+
+회원 · 결제가 없는 정적 화면이라 컨테이너를 늘리지 않는다. 같은 빌더가 쇼핑몰 다음에 만들고, Caddy 가 주소로 가른다.
+
+1. 저장소를 받는다(공개 저장소라 키가 필요 없다): `git clone https://github.com/THEMANLYsuit/FE.git /opt/leoneferito/THEMANLY`
+2. `.env` 에 `THEMANLY_SRC_DIR=../THEMANLY` → `update.sh`. 화면을 만들어 두기만 하고 아직 열리지 않는다.
+3. 주소가 정해지면 DNS 를 이 서버로 돌리고 `.env` 에 `THEMANLY_DOMAIN=주소` → `update.sh`. 관리자의 «더맨리 화면 보기» 도 따라 바뀐다.
+4. 주소를 바꿀 때는 `THEMANLY_DOMAIN` 을 새 주소로, `THEMANLY_ADDRESSES=새주소, 옛주소` — 옛 주소는 새 주소로 넘어간다.
+
+검색은 막혀 있다. 오픈 날 `THEMANLY_ROBOTS=all` 과 함께 더맨리 FE 의 `public/robots.txt` · `app/layout.tsx` 의 robots 도 연다.
+
 ### 도메인 — 카페24 DNS 에 레코드만 추가
 
 `leoneferito.kr` 은 카페24 에서 산 도메인이다. **네임서버는 바꾸지 않는다**(바꾸는 순간 기존 카페24 몰이 내려간다).

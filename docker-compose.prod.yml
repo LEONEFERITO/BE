@@ -98,9 +98,14 @@ services:
       # 그래서 DNS · 인증서가 준비되기 전에도 첫 빌드가 된다.
       API_BUILD_BASE: http://api:8080
       BUILD_MEMORY_MB: ${FRONT_BUILD_MEMORY_MB:-1536}
+      # 더맨리 주소 — 정해지기 전에는 비어 있다. 관리자의 «더맨리 화면 보기» 와 더맨리 자신의 공유 주소에 쓴다
+      NEXT_PUBLIC_THEMANLY_SITE: ${THEMANLY_DOMAIN:+https://${THEMANLY_DOMAIN}}
+      THEMANLY_SITE_URL: ${THEMANLY_DOMAIN:+https://${THEMANLY_DOMAIN}}
     volumes:
       # 같은 서버에 받아 둔 FE 저장소. 기본은 BE 옆의 ../FE (/opt/leoneferito/FE)
       - ${FRONT_SRC_DIR:-../FE}:/src:ro
+      # 더맨리 저장소. .env 에 THEMANLY_SRC_DIR 이 없으면 빈 폴더가 붙고 빌더는 더맨리를 만들지 않는다
+      - ${THEMANLY_SRC_DIR:-./deploy/themanly-off}:/src-themanly:ro
       - front-work:/work
       - site-data:/site
     expose:
@@ -128,6 +133,10 @@ services:
       SITE_ADDRESSES: ${SITE_ADDRESSES:?SITE_ADDRESSES 가 .env 에 없다}
       # 2026-10-26 검색 노출 허용 — 기본값을 all 로(오픈 전에는 noindex, nofollow 였다). .env 에 적힌 값이 있으면 그게 이긴다
       SITE_ROBOTS: ${SITE_ROBOTS:-all}
+      # 더맨리 — 주소가 없으면 아무도 들어올 수 없는 이름(.invalid, http 라 인증서도 안 받는다)으로 자리만 잡는다
+      THEMANLY_DOMAIN: ${THEMANLY_DOMAIN:-themanly.invalid}
+      THEMANLY_ADDRESSES: ${THEMANLY_ADDRESSES:-${THEMANLY_DOMAIN:-http://themanly.invalid}}
+      THEMANLY_ROBOTS: ${THEMANLY_ROBOTS:-noindex, nofollow}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       # 빌더가 만든 손님 화면. Caddy 는 읽기만 한다.

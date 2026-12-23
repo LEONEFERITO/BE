@@ -6,6 +6,7 @@
 #   SITE_DOMAIN     대표 주소(www 를 이리로 보낸다). 오픈 전 new.leoneferito.kr, 오픈 날 leoneferito.kr
 #   API_DOMAIN      api.leoneferito.kr
 #   SITE_ROBOTS     검색 노출. 오픈 전 "noindex, nofollow", 오픈 날 "all"
+#   THEMANLY_*      더맨리(2026-12-23). DOMAIN 대표 주소 · ADDRESSES 받을 주소들(비우면 대표 하나) · ROBOTS 검색 노출(기본 막음)
 #
 # Caddy 가 하는 일:
 #   · HTTPS 인증서 자동 발급·갱신 (Let's Encrypt) — 각 주소의 DNS 가 이 서버를 가리켜야 받는다
@@ -72,6 +73,48 @@
 	# 쿠키 · Authorization 헤더는 Caddy 가 기본으로 가린다. 재설정 링크의 토큰은 주소의 # 뒤라 서버로 오지 않는다.
 	log {
 		output file /data/logs/site.log {
+			roll_size 50MiB
+			roll_keep_for 2160h
+		}
+		format json
+	}
+}
+
+# ── 더맨리 — 같은 빌더가 만든 정적 파일. 회원 · 결제가 없고, 내용은 브라우저가 API 에서 읽는다 ──
+{$THEMANLY_ADDRESSES} {
+	encode zstd gzip
+
+	# 대표 주소가 아닌 이름(www · 예전 주소)으로 들어오면 대표 주소로
+	@alias not host {$THEMANLY_DOMAIN}
+	redir @alias https://{$THEMANLY_DOMAIN}{uri} permanent
+
+	root * /srv/site/themanly/current
+
+	header {
+		-Server
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options SAMEORIGIN
+		# 정식 오픈 전까지 검색에 나오지 않게. 오픈 날 .env 의 THEMANLY_ROBOTS=all 과 함께 FE 의 robots.txt · metadata 도 연다
+		X-Robots-Tag "{$THEMANLY_ROBOTS}"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "frame-ancestors 'self'; base-uri 'self'; object-src 'none'"
+	}
+
+	@hashed path /_next/static/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+	@other not path /_next/static/*
+	header @other Cache-Control "public, max-age=0, must-revalidate"
+
+	file_server
+
+	handle_errors 404 {
+		rewrite * /404.html
+		file_server
+	}
+
+	log {
+		output file /data/logs/themanly.log {
 			roll_size 50MiB
 			roll_keep_for 2160h
 		}
