@@ -104,6 +104,8 @@ public class RetentionCleanup {
      *       외래키를 하나도 못 찾으면(있을 수 없는 일) 전부 지우게 되므로 아무것도 하지 않는다.</li>
      *   <li>외래키가 아닌 곳이 하나 있다 — 주문 항목의 사진 주소(order_item.image_url, 주문 당시 복사본).
      *       지운 상품의 사진이라도 주문 내역에 보이므로 남긴다.</li>
+     *   <li>더맨리 렌탈 사진도 외래키가 아니다 — 문서(themanly_content.body, JSON) 안에 주소로만 적혀 있다.
+     *       문서 어디든 저장 키가 있으면 쓰는 사진이다.</li>
      *   <li>올리고 {@value #ORPHAN_MEDIA_DAYS}일은 기다린다 — 관리자 화면은 사진을 먼저 올리고 저장할 때 붙인다.</li>
      *   <li>반품 사진(private)은 1번이 따로 다룬다.</li>
      * </ul>
@@ -125,6 +127,7 @@ public class RetentionCleanup {
                         + String.join(" AND ", notUsed)
                         + " AND NOT EXISTS (SELECT 1 FROM order_item oi"
                         + " WHERE right(oi.image_url, char_length(m.storage_key)) = m.storage_key)"
+                        + " AND NOT EXISTS (SELECT 1 FROM themanly_content tc WHERE position(m.storage_key IN tc.body::text) > 0)"
                         + " RETURNING m.storage_key",
                 String.class, Timestamp.from(now.minus(Duration.ofDays(ORPHAN_MEDIA_DAYS))));
     }

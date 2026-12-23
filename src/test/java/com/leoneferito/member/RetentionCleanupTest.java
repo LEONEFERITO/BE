@@ -93,6 +93,27 @@ class RetentionCleanupTest {
         }
     }
 
+    @Test
+    @DisplayName("더맨리 렌탈 문서에 적힌 사진(대표 · 상세)은 일주일이 지나도 남긴다")
+    void themanlyMedia() throws Exception {
+        Instant now = Instant.now();
+        Object[] main = media(now.minus(Duration.ofDays(10)));
+        Object[] detail = media(now.minus(Duration.ofDays(10)));
+        String before = jdbc.queryForObject("SELECT body::text FROM themanly_content WHERE key = 'RENTAL'", String.class);
+        try {
+            jdbc.update("UPDATE themanly_content SET body = ?::jsonb WHERE key = 'RENTAL'", """
+                    [{"name": "수트", "image": "https://api.leoneferito.kr/media/%s", "blocks": [],
+                      "photos": ["https://api.leoneferito.kr/media/%s"]}]""".formatted(main[1], detail[1]));
+
+            assertThat(cleanup.run(now).media()).isZero();
+            assertThat(Files.exists(store.resolve((String) main[1]))).isTrue();
+            assertThat(Files.exists(store.resolve((String) detail[1]))).isTrue();
+        } finally {
+            jdbc.update("UPDATE themanly_content SET body = ?::jsonb WHERE key = 'RENTAL'", before);
+            jdbc.update("DELETE FROM media_asset WHERE id IN (?, ?)", main[0], detail[0]);
+        }
+    }
+
     /** 반품 사진 한 장 — 파일까지 실제로 만든다. 돌려주는 값은 저장 키 */
     private String photo(Instant createdAt) throws Exception {
         String key = storage.store(new ByteArrayInputStream(new byte[] {1, 2, 3}), com.leoneferito.media.ImageFormat.JPEG);
