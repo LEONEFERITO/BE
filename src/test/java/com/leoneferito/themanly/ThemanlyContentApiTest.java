@@ -153,6 +153,35 @@ class ThemanlyContentApiTest {
     }
 
     @Test
+    @DisplayName("렌탈 상세 — 예전 문서는 사이즈 전부 · 사진 없음으로 읽히고, 수트별 사이즈 · 구성 · 설명 · 상세 사진이 저장된다")
+    void rentalDetail() throws Exception {
+        // 처음 값(V55)에는 새 칸이 없다
+        mockMvc.perform(get("/api/themanly/rental"))
+                .andExpect(jsonPath("$.items[0].topSizes.length()").value(6))
+                .andExpect(jsonPath("$.items[0].bottomSizes[5]").value("3XL"))
+                .andExpect(jsonPath("$.items[0].photos.length()").value(0))
+                .andExpect(jsonPath("$.items[0].composition").doesNotExist());
+        int v = version("/api/themanly/rental");
+        String body = """
+                {"version":%d,"items":[{"name":"네이비","image":null,"blocks":[],
+                  "topSizes":%s,"bottomSizes":[],"composition":" 자켓/ 팬츠 ","description":" 첫 줄\\n둘째 줄 ","photos":%s}]}""";
+        String photos = "[\"https://api.leoneferito.kr/media/a.webp\",\"/media/b.webp\"]";
+
+        save(admin, "/api/admin/themanly/rental", body.formatted(v, "[\"XL\",\"M\",\"XL\"]", photos)).andExpect(status().isOk());
+        mockMvc.perform(get("/api/themanly/rental"))
+                .andExpect(jsonPath("$.items[0].topSizes.length()").value(2))
+                .andExpect(jsonPath("$.items[0].topSizes[0]").value("M"))
+                .andExpect(jsonPath("$.items[0].bottomSizes.length()").value(0))
+                .andExpect(jsonPath("$.items[0].composition").value("자켓/ 팬츠"))
+                .andExpect(jsonPath("$.items[0].description").value("첫 줄\n둘째 줄"))
+                .andExpect(jsonPath("$.items[0].photos[1]").value("/media/b.webp"));
+
+        save(admin, "/api/admin/themanly/rental", body.formatted(v + 1, "[\"XXL\"]", photos)).andExpect(status().isBadRequest());
+        save(admin, "/api/admin/themanly/rental", body.formatted(v + 1, "[]", "[\"javascript:alert(1)\"]")).andExpect(status().isBadRequest());
+        save(admin, "/api/admin/themanly/rental", body.formatted(v + 1, "[]", "[\"\"]")).andExpect(status().isBadRequest());
+    }
+
+    @Test
     @DisplayName("FAQ 저장 — 앞뒤 공백을 지우고, 빈 질문은 거절. 손님 · 비로그인은 저장 못 한다")
     void saveFaq() throws Exception {
         int v = version("/api/themanly/faq");

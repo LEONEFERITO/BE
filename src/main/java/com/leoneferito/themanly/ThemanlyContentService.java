@@ -37,15 +37,37 @@ public class ThemanlyContentService {
         BOTTOM
     }
 
-    /** 대여 불가 기간 — 그 수트의 그 조각 · 사이즈가 나가 있는 날(시작 · 끝 포함). 사이즈는 모든 수트가 S ~ 3XL */
-    public record RentalBlock(@NotNull Piece piece, @NotNull @Pattern(regexp = "S|M|L|XL|2XL|3XL") String size,
+    /** 고를 수 있는 사이즈 전부 — 수트마다 이 가운데 있는 것만 켠다 */
+    private static final List<String> SIZES = List.of("S", "M", "L", "XL", "2XL", "3XL");
+    private static final String SIZE = "S|M|L|XL|2XL|3XL";
+    /** 업로드한 사진 주소만 */
+    private static final String IMAGE = "(https://|/media/)\\S*";
+
+    /** 대여 불가 기간 — 그 수트의 그 조각 · 사이즈가 나가 있는 날(시작 · 끝 포함) */
+    public record RentalBlock(@NotNull Piece piece, @NotNull @Pattern(regexp = SIZE) String size,
                               @NotNull LocalDate from, @NotNull LocalDate to) {
     }
 
-    /** 수트 한 칸. 이름 · 사진이 비면 더맨리 화면이 «N번 수트» · «사진 준비 중» 으로 보여 준다. 사진은 업로드 주소만(빈 값은 없음) */
+    /**
+     * 수트 한 칸. 이름 · 사진이 비면 더맨리 화면이 «N번 수트» · «사진 준비 중» 으로 보여 준다. 사진은 업로드 주소만(빈 값은 없음).
+     *
+     * <p>2026-12-23 요청으로 늘어난 칸 — 이 수트에 있는 상의 · 하의 사이즈, 구성제품, 제품 설명, 상세 사진(누르면 크게).
+     * 그 전에 저장된 문서에는 없다: 사이즈가 없으면 전부 있는 것으로, 사진이 없으면 빈 목록으로 읽는다.
+     * 사이즈를 빈 목록으로 보내면 «그 조각은 없음» 이다(재킷만 빌려주는 수트).
+     */
     public record RentalItem(@Size(max = 80) String name,
                              @Size(max = 500) @Pattern(regexp = "((https://|/media/).*)?") String image,
-                             @NotNull @Size(max = 300) List<@Valid @NotNull RentalBlock> blocks) {
+                             @NotNull @Size(max = 300) List<@Valid @NotNull RentalBlock> blocks,
+                             @Size(max = 6) List<@NotNull @Pattern(regexp = SIZE) String> topSizes,
+                             @Size(max = 6) List<@NotNull @Pattern(regexp = SIZE) String> bottomSizes,
+                             @Size(max = 200) String composition,
+                             @Size(max = 1000) String description,
+                             @Size(max = 6) List<@NotNull @Size(max = 500) @Pattern(regexp = IMAGE) String> photos) {
+        public RentalItem {
+            topSizes = topSizes == null ? SIZES : topSizes;
+            bottomSizes = bottomSizes == null ? SIZES : bottomSizes;
+            photos = photos == null ? List.of() : photos;
+        }
     }
 
     public record FaqItem(@NotBlank @Size(max = 200) String q, @NotBlank @Size(max = 3000) String a) {
@@ -167,7 +189,7 @@ public class ThemanlyContentService {
         return new Faq(json.readValue(row.body(), FAQ_TYPE), row.version(), row.updatedAt());
     }
 
-    /** 빈 이름 · 사진은 null 로. 끝나는 날이 시작보다 앞이면 IllegalArgumentException */
+    /** 빈 이름 · 사진 · 글은 null 로, 사이즈는 작은 것부터 한 번씩. 끝나는 날이 시작보다 앞이면 IllegalArgumentException */
     @Transactional
     public Rental saveRental(int version, List<RentalItem> items) {
         List<RentalItem> clean = items.stream().map(item -> {
@@ -176,7 +198,10 @@ public class ThemanlyContentService {
                     throw new IllegalArgumentException("대여 불가 기간의 끝나는 날이 시작하는 날보다 앞입니다.");
                 }
             }
-            return new RentalItem(blankToNull(item.name()), blankToNull(item.image()), item.blocks());
+            return new RentalItem(blankToNull(item.name()), blankToNull(item.image()), item.blocks(),
+                    SIZES.stream().filter(item.topSizes()::contains).toList(),
+                    SIZES.stream().filter(item.bottomSizes()::contains).toList(),
+                    blankToNull(item.composition()), blankToNull(item.description()), item.photos());
         }).toList();
         write("RENTAL", version, clean);
         return rental();
